@@ -12,6 +12,12 @@ ALLOWED_USERS = [int(x.strip()) for x in os.environ.get("TELEGRAM_ALLOWED_USERS"
 HF_MODEL_ID = os.environ.get("HF_MODEL_ID","")
 HF_TOKEN = os.environ.get("HF_TOKEN","")
 HF_PROVIDER = os.environ.get("HF_PROVIDER","auto")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY","")
+TOGETHER_API_KEY = os.environ.get("TOGETHER_API_KEY","")
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY","")
+GROQ_MODEL = os.environ.get("GROQ_MODEL","llama-3.3-70b-versatile")
+TOGETHER_MODEL = os.environ.get("TOGETHER_MODEL","Qwen/Qwen2.5-Coder-32B-Instruct")
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL","qwen/qwen-2.5-coder-32b-instruct:free")
 PROVIDER_FALLBACKS = ["auto", "hf-inference", "novita", "together", "groq", "featherless-ai"]
 FALLBACK_MODEL_ID = os.environ.get("FALLBACK_MODEL_ID","")
 MODE = os.environ.get("MODE","api")
@@ -92,11 +98,44 @@ def api_generate(messages):
 class ProviderError(Exception):
     pass
 
+def openai_compat_generate(name, base_url, key, model, messages):
+    import httpx
+    r = httpx.post(base_url + "/chat/completions",
+        headers={"Authorization": "Bearer " + key},
+        json={"model": model, "messages": messages, "max_tokens": MAX_NEW_TOKENS, "temperature": TEMPERATURE},
+        timeout=120)
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"] or ""
+
+def provider_chain():
+    chain = []
+    if GROQ_API_KEY:
+        chain.append(("groq", lambda m: openai_compat_generate("groq", "https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_MODEL, m)))
+    if TOGETHER_API_KEY:
+        chain.append(("together", lambda m: openai_compat_generate("together", "https://api.together.xyz/v1", TOGETHER_API_KEY, TOGETHER_MODEL, m)))
+    if OPENROUTER_API_KEY:
+        chain.append(("openrouter", lambda m: openai_compat_generate("openrouter", "https://openrouter.ai/api/v1", OPENROUTER_API_KEY, OPENROUTER_MODEL, m)))
+    if HF_TOKEN and HF_MODEL_ID:
+        chain.append(("huggingface", api_generate))
+    return chain
+
+def chain_generate(messages):
+    last = None
+    for name, fn in provider_chain():
+        try:
+            text = fn(messages)
+            logger.info("Provider succeeded: %s", name)
+            return text
+        except Exception as e:
+            last = e
+            logger.warning("Provider %s failed: %s: %s", name, type(e).__name__, str(e)[:300])
+    raise ProviderError(last or "no provider configured")
+
 def generate_sync(prompt, chat_id):
     ensure_loaded()
     messages = build_messages(prompt, chat_id)
     if _state["mode"] == "api":
-        text = api_generate(messages)
+        text = chain_generate(messages)
     else:
         import torch
         tok = _state["tokenizer"]; model = _state["model"]
@@ -133,7 +172,7 @@ async def cmd_stats(update, ctx):
     if not allowed(update):
         return
     ensure_loaded()
-    await update.message.reply_text(f"النموذج: {HF_MODEL_ID}\nالوضع: {_state['mode']}\nالسياق: {len(history.get(update.effective_chat.id, []))} رسالة")
+    await update.message.reply_text(f"المزودون: {', '.join(n for n, _ in provider_chain())}\nالوضع: {_state['mode']}\nالسياق: {len(history.get(update.effective_chat.id, []))} رسالة")
 
 async def on_message(update, ctx):
     if not allowed(update):
@@ -172,8 +211,8 @@ async def on_message(update, ctx):
 def main():
     if not BOT_TOKEN:
         raise SystemExit("TELEGRAM_BOT_TOKEN مطلوب")
-    if not HF_MODEL_ID:
-        raise SystemExit("HF_MODEL_ID مطلوب")
+    if not provider_chain():
+        raise SystemExit("Set at least one of GROQ_API_KEY, TOGETHER_API_KEY, OPENROUTER_API_KEY, or HF_TOKEN+HF_MODEL_ID")
     app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
