@@ -11,7 +11,8 @@ BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 ALLOWED_USERS = [int(x.strip()) for x in os.environ.get("TELEGRAM_ALLOWED_USERS","").split(",") if x.strip()]
 HF_MODEL_ID = os.environ.get("HF_MODEL_ID","")
 HF_TOKEN = os.environ.get("HF_TOKEN","")
-HF_PROVIDER = os.environ.get("HF_PROVIDER","featherless-ai")
+HF_PROVIDER = os.environ.get("HF_PROVIDER","auto")
+PROVIDER_FALLBACKS = ["auto", "hf-inference", "novita", "together", "groq", "featherless-ai"]
 FALLBACK_MODEL_ID = os.environ.get("FALLBACK_MODEL_ID","")
 MODE = os.environ.get("MODE","api")
 MAX_HISTORY = int(os.environ.get("MAX_HISTORY","8"))
@@ -73,14 +74,19 @@ def api_generate(messages):
     from huggingface_hub import InferenceClient
     models = [HF_MODEL_ID] + ([FALLBACK_MODEL_ID] if FALLBACK_MODEL_ID and FALLBACK_MODEL_ID != HF_MODEL_ID else [])
     last = None
+    if HF_PROVIDER in ("auto", ""):
+        providers = list(PROVIDER_FALLBACKS)
+    else:
+        providers = [HF_PROVIDER] + [p for p in PROVIDER_FALLBACKS if p != HF_PROVIDER]
     for model_id in models:
-        try:
-            client = InferenceClient(model=model_id, token=HF_TOKEN, provider=HF_PROVIDER or None)
-            resp = client.chat_completion(messages=messages, max_tokens=MAX_NEW_TOKENS, temperature=TEMPERATURE)
-            return resp.choices[0].message.content or ""
-        except Exception as e:
-            last = e
-            logger.error("Inference failed provider=%s model=%s error=%s: %s", HF_PROVIDER or "auto", model_id, type(e).__name__, str(e)[:300])
+        for prov in providers:
+            try:
+                client = InferenceClient(model=model_id, token=HF_TOKEN, provider=None if prov == "auto" else prov)
+                resp = client.chat_completion(messages=messages, max_tokens=MAX_NEW_TOKENS, temperature=TEMPERATURE)
+                return resp.choices[0].message.content or ""
+            except Exception as e:
+                last = e
+                logger.warning("Inference failed provider=%s model=%s error=%s: %s", prov, model_id, type(e).__name__, str(e)[:300])
     raise ProviderError(last)
 
 class ProviderError(Exception):
@@ -174,6 +180,9 @@ def main():
     app.add_handler(CommandHandler("reset", cmd_reset))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
+    async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
+        logger.error("Exception while handling an update:", exc_info=context.error)
+    app.add_error_handler(error_handler)
     logger.info("Bot starting...")
     app.run_polling(drop_pending_updates=True)
 
