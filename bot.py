@@ -11,8 +11,9 @@ BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 ALLOWED_USERS = [int(x.strip()) for x in os.environ.get("TELEGRAM_ALLOWED_USERS","").split(",") if x.strip()]
 HF_MODEL_ID = os.environ.get("HF_MODEL_ID","")
 HF_TOKEN = os.environ.get("HF_TOKEN","")
-HF_PROVIDER = os.environ.get("HF_PROVIDER","")
-MODE = os.environ.get("MODE","auto")
+HF_PROVIDER = os.environ.get("HF_PROVIDER","featherless-ai")
+FALLBACK_MODEL_ID = os.environ.get("FALLBACK_MODEL_ID","")
+MODE = os.environ.get("MODE","api")
 MAX_HISTORY = int(os.environ.get("MAX_HISTORY","8"))
 MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS","1024"))
 TEMPERATURE = float(os.environ.get("TEMPERATURE","0.3"))
@@ -68,14 +69,28 @@ def build_messages(prompt, chat_id):
     msgs.append({"role": "user", "content": prompt})
     return msgs
 
+def api_generate(messages):
+    from huggingface_hub import InferenceClient
+    models = [HF_MODEL_ID] + ([FALLBACK_MODEL_ID] if FALLBACK_MODEL_ID and FALLBACK_MODEL_ID != HF_MODEL_ID else [])
+    last = None
+    for model_id in models:
+        try:
+            client = InferenceClient(model=model_id, token=HF_TOKEN, provider=HF_PROVIDER or None)
+            resp = client.chat_completion(messages=messages, max_tokens=MAX_NEW_TOKENS, temperature=TEMPERATURE)
+            return resp.choices[0].message.content or ""
+        except Exception as e:
+            last = e
+            logger.error("Inference failed provider=%s model=%s error=%s: %s", HF_PROVIDER or "auto", model_id, type(e).__name__, str(e)[:300])
+    raise ProviderError(last)
+
+class ProviderError(Exception):
+    pass
+
 def generate_sync(prompt, chat_id):
     ensure_loaded()
     messages = build_messages(prompt, chat_id)
     if _state["mode"] == "api":
-        from huggingface_hub import InferenceClient
-        client = InferenceClient(model=HF_MODEL_ID, token=HF_TOKEN, provider=HF_PROVIDER or None)
-        resp = client.chat_completion(messages=messages, max_tokens=MAX_NEW_TOKENS, temperature=TEMPERATURE)
-        text = resp.choices[0].message.content or ""
+        text = api_generate(messages)
     else:
         import torch
         tok = _state["tokenizer"]; model = _state["model"]
@@ -124,9 +139,12 @@ async def on_message(update, ctx):
     placeholder = await update.message.reply_text("جاري التفكير...")
     try:
         text = await asyncio.to_thread(generate_sync, prompt, chat_id)
-    except Exception as e:
+    except ProviderError:
+        await placeholder.edit_text("تعذر الوصول إلى النموذج حاليًا. حاول لاحقًا.")
+        return
+    except Exception:
         logger.exception("Generation failed")
-        await placeholder.edit_text(f"خطأ: {e}")
+        await placeholder.edit_text("حدث خطأ غير متوقع.")
         return
     if not text:
         await placeholder.edit_text("لم يُنتج النموذج ردًا.")
