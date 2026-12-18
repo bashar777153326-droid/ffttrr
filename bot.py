@@ -9,6 +9,7 @@ BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 ALLOWED_USERS = [int(x.strip()) for x in os.environ.get("TELEGRAM_ALLOWED_USERS","").split(",") if x.strip()]
 HF_MODEL_ID = os.environ.get("HF_MODEL_ID","")
 HF_TOKEN = os.environ.get("HF_TOKEN","")
+HF_PROVIDER = os.environ.get("HF_PROVIDER","")
 MODE = os.environ.get("MODE","auto")
 MAX_HISTORY = int(os.environ.get("MAX_HISTORY","8"))
 MAX_NEW_TOKENS = int(os.environ.get("MAX_NEW_TOKENS","1024"))
@@ -70,7 +71,7 @@ def generate_sync(prompt, chat_id):
     messages = build_messages(prompt, chat_id)
     if _state["mode"] == "api":
         from huggingface_hub import InferenceClient
-        client = InferenceClient(model=HF_MODEL_ID, token=HF_TOKEN)
+        client = InferenceClient(model=HF_MODEL_ID, token=HF_TOKEN, provider=HF_PROVIDER or None)
         resp = client.chat_completion(messages=messages, max_tokens=MAX_NEW_TOKENS, temperature=TEMPERATURE)
         text = resp.choices[0].message.content or ""
     else:
